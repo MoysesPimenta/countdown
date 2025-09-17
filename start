@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Support Cutoff Countdown</title>
+    <style>
+      :root{
+        --bg:#0b1020; --card:#121934; --text:#e6ecff; --muted:#a8b2d1; --accent:#7aa0ff; --danger:#ff6b6b; --ok:#4cd97b;
+      }
+      *{box-sizing:border-box}
+      html,body{height:100%}
+      body{
+        margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, "Helvetica Neue", Arial, "Apple Color Emoji", "Segoe UI Emoji";
+        background: radial-gradient(1200px 800px at 70% -10%, #1a2557 0%, var(--bg) 55%);
+        color:var(--text); display:flex; align-items:center; justify-content:center; padding:24px;
+      }
+      .card{
+        width:min(840px, 100%); background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.03));
+        border:1px solid rgba(255,255,255,0.08); border-radius:20px; padding:28px; box-shadow: 0 20px 60px rgba(0,0,0,.35);
+        backdrop-filter: blur(6px);
+      }
+      h1{margin:0 0 8px; font-weight:800; letter-spacing:.2px}
+      .sub{color:var(--muted); margin:0 0 18px}
+      .row{display:flex; flex-wrap:wrap; gap:16px}
+      .pill{padding:10px 14px; border-radius:999px; background:#0f1633; border:1px solid rgba(255,255,255,.08); color:var(--muted)}
+      .timer{font-variant-numeric: tabular-nums; font-size: clamp(38px, 6vw, 64px); font-weight: 800; letter-spacing: 1px; margin: 18px 0}
+      .ok{color:var(--ok)}
+      .late{color:var(--danger)}
+      .muted{color:var(--muted)}
+      .grid{display:grid; grid-template-columns: 1fr; gap:14px}
+      .k{opacity:.85}
+      .lang{display:grid; gap:6px; margin-top:6px}
+      .badge{display:inline-block; font-size:12px; padding:4px 10px; border-radius:999px; border:1px solid rgba(255,255,255,.14); color:var(--muted)}
+      footer{margin-top:16px; font-size:12px; color:var(--muted)}
+      .hidden{display:none}
+    </style>
+  </head>
+  <body>
+    <main class="card" role="main" aria-live="polite">
+      <div class="row" style="justify-content:space-between; align-items:center">
+        <div>
+          <h1>Service Cutoff Countdown</h1>
+          <p class="sub">Business timezone: <strong>America/São Paulo</strong> (BRT/BRST, Brazil)</p>
+        </div>
+        <div><span id="dowBadge" class="badge">—</span> <span id="tzBadge" class="badge">America/São_Paulo</span></div>
+      </div>
+
+      <div class="grid">
+        <div>
+          <div class="muted">Current São Paulo time</div>
+          <div id="now" class="pill" aria-live="polite">—</div>
+        </div>
+        <div>
+          <div class="muted">Today's cutoff</div>
+          <div id="cutoff" class="pill">—</div>
+        </div>
+      </div>
+
+      <div id="countdownWrap">
+        <div class="muted">Time remaining</div>
+        <div id="timer" class="timer ok">—</div>
+        <div class="muted k">If you submit before the cutoff, your request is handled today.</div>
+      </div>
+
+      <div id="expiredWrap" class="hidden">
+        <div class="timer late">⏰ Time is up</div>
+        <div class="lang">
+          <div>🇺🇸 <strong>Your time is up, your request will be handled on the next business day.</strong></div>
+          <div>🇧🇷 <strong>Seu tempo acabou, sua solicitação será atendida no próximo dia útil.</strong></div>
+          <div>🇪🇸 <strong>Se acabó el tiempo, su solicitud será atendida el próximo día hábil.</strong></div>
+        </div>
+      </div>
+
+      <footer>
+        Mon–Thu cutoff: 16:30 · Fri cutoff: 14:30 · Weekends: closed.
+      </footer>
+    </main>
+
+    <script>
+      // -------- Settings --------
+      const BUSINESS_TZ = 'America/Sao_Paulo';
+      const CUT_MF = { h:16, m:30 }; // Monday–Thursday
+      const CUT_F  = { h:14, m:30 }; // Friday
+
+      // Utility: get date parts for a given IANA timezone using Intl API
+      function getTZParts(d=new Date(), tz=BUSINESS_TZ){
+        const fmt = new Intl.DateTimeFormat('en-GB', {
+          timeZone: tz,
+          year:'numeric', month:'2-digit', day:'2-digit',
+          hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false
+        });
+        const parts = Object.fromEntries(fmt.formatToParts(d).map(p=>[p.type,p.value]));
+        const y = +parts.year, M = +parts.month, D = +parts.day;
+        const h = +parts.hour, m = +parts.minute, s = +parts.second;
+        // Weekday name
+        const wd = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday:'short' }).format(d);
+        return { y, M, D, h, m, s, wd };
+      }
+
+      // Format helpers
+      const pad = n => String(n).padStart(2,'0');
+      function fmtHM({h,m}){ return `${pad(h)}:${pad(m)}` }
+      function fmtNowParts(p){ return `${pad(p.D)}/${pad(p.M)}/${p.y} ${pad(p.h)}:${pad(p.m)}:${pad(p.s)}` }
+
+      function secondsSinceMidnight(p){ return p.h*3600 + p.m*60 + p.s }
+      function secondsUntilCutoff(p, cutoff){
+        const nowSec = secondsSinceMidnight(p);
+        const cutSec = cutoff.h*3600 + cutoff.m*60;
+        return cutSec - nowSec; // can be negative
+      }
+
+      function dhms(totalSec){
+        const s = Math.max(0, totalSec);
+        const d = Math.floor(s / 86400);
+        const h = Math.floor((s % 86400) / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const sec = Math.floor(s % 60);
+        return { d, h, m, s: sec };
+      }
+
+      // UI elements
+      const elNow = document.getElementById('now');
+      const elCut = document.getElementById('cutoff');
+      const elTimer = document.getElementById('timer');
+      const wrapCountdown = document.getElementById('countdownWrap');
+      const wrapExpired = document.getElementById('expiredWrap');
+      const tzBadge = document.getElementById('tzBadge');
+      const dowBadge = document.getElementById('dowBadge');
+
+      tzBadge.textContent = BUSINESS_TZ.replace('/', '_');
+
+      // Main loop
+      function tick(){
+        const p = getTZParts(new Date(), BUSINESS_TZ);
+        elNow.textContent = fmtNowParts(p);
+
+        const wd = p.wd; // Sun, Mon, ...
+        dowBadge.textContent = wd;
+
+        let cutoff;
+        if(wd === 'Sat' || wd === 'Sun'){
+          // Weekends: no countdown, always expired
+          cutoff = null;
+          showExpired();
+          elCut.textContent = 'Closed (weekend)';
+          return;
+        } else if(wd === 'Fri') {
+          cutoff = CUT_F;
+        } else {
+          cutoff = CUT_MF;
+        }
+
+        elCut.textContent = fmtHM(cutoff);
+        const secsLeft = secondsUntilCutoff(p, cutoff);
+
+        if(secsLeft <= 0){
+          showExpired();
+        } else {
+          showCountdown(secsLeft);
+        }
+      }
+
+      let lastMode = null; // 'expired' | 'countdown'
+      let countdownSec = 0;
+      let countdownTimer = null;
+
+      function showExpired(){
+        if(lastMode !== 'expired'){
+          wrapCountdown.classList.add('hidden');
+          wrapExpired.classList.remove('hidden');
+          lastMode = 'expired';
+          if(countdownTimer){ clearInterval(countdownTimer); countdownTimer = null; }
+        }
+        // Keep clock & badges updating; message is static
+      }
+
+      function showCountdown(secs){
+        countdownSec = secs;
+        if(lastMode !== 'countdown'){
+          wrapExpired.classList.add('hidden');
+          wrapCountdown.classList.remove('hidden');
+          lastMode = 'countdown';
+          if(countdownTimer){ clearInterval(countdownTimer); }
+          countdownTimer = setInterval(()=>{
+            countdownSec--;
+            renderCountdown();
+            if(countdownSec <= 0){ tick(); } // switch to expired on next tick
+          }, 1000);
+        }
+        renderCountdown();
+      }
+
+      function renderCountdown(){
+        const { d, h, m, s } = dhms(countdownSec);
+        const parts = [];
+        if(d>0) parts.push(`${d}d`);
+        parts.push(`${pad(h)}:${pad(m)}:${pad(s)}`);
+        elTimer.textContent = parts.join(' ');
+      }
+
+      // Keep time fresh each second regardless of mode
+      setInterval(tick, 1000);
+      tick();
+    </script>
+  </body>
+</html>
